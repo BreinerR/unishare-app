@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { processImagesArray, processImageToCleanUrl } = require('../utils/imageStorage');
+const { verifyToken } = require('../utils/jwt');
 
 // Lista canónica de categorías válidas según ENUM categoria_objeto en PostgreSQL
 const VALID_CATEGORIES = [
@@ -87,8 +88,21 @@ const formatObjectImages = (obj, req) => {
     return trimmed;
   }).filter(Boolean);
 
+  const resolvedUbicacion = obj.ubicacion || obj.direccion || null;
+  const resolvedDireccion = obj.direccion || obj.ubicacion || null;
+  const parsedLat = obj.latitud !== null && obj.latitud !== undefined && obj.latitud !== '' && Number.isFinite(Number(obj.latitud))
+    ? Number(obj.latitud)
+    : null;
+  const parsedLng = obj.longitud !== null && obj.longitud !== undefined && obj.longitud !== '' && Number.isFinite(Number(obj.longitud))
+    ? Number(obj.longitud)
+    : null;
+
   return {
     ...obj,
+    ubicacion: resolvedUbicacion,
+    direccion: resolvedDireccion,
+    latitud: parsedLat,
+    longitud: parsedLng,
     imagenes: formatted
   };
 };
@@ -142,7 +156,12 @@ const createObject = async (req, res, next) => {
       imagen,
       photoUri,
       ubicacion,
-      zona
+      direccion,
+      zona,
+      latitud,
+      lat,
+      longitud,
+      lng
     } = req.body;
 
     // 1. Validar nombre
@@ -184,8 +203,22 @@ const createObject = async (req, res, next) => {
     const finalCategory = normalizeCategory(categoria);
     const finalModality = normalizeModality(tipo_disponibilidad || modalidad);
 
-    // 5. Ubicación general (proteger privacidad, referencial de sector)
-    const finalZone = (ubicacion && ubicacion.trim()) || (zona && zona.trim()) || req.user.ubicacion_general || 'Sector Comunitario General';
+    // 5. Dirección / ubicación enviada por el cliente (no pisar con defaults si viene informada)
+    const rawAddress = [ubicacion, direccion, zona].find(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    );
+    const finalZone = rawAddress
+      ? rawAddress.trim()
+      : (req.user?.ubicacion_general || 'Sector Comunitario General');
+
+    const rawLat = latitud !== undefined ? latitud : lat;
+    const rawLng = longitud !== undefined ? longitud : lng;
+    const parsedLat = rawLat !== undefined && rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat))
+      ? Number(rawLat)
+      : null;
+    const parsedLng = rawLng !== undefined && rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng))
+      ? Number(rawLng)
+      : null;
 
     // 6. Inserción en PostgreSQL
     const query = `
@@ -195,11 +228,14 @@ const createObject = async (req, res, next) => {
         descripcion, 
         categoria, 
         tipo_disponibilidad, 
-        ubicacion, 
+        ubicacion,
+        direccion,
+        latitud,
+        longitud,
         imagenes, 
         estado
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, 'disponible')
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'disponible')
       RETURNING *
     `;
 
@@ -210,6 +246,9 @@ const createObject = async (req, res, next) => {
       finalCategory,
       finalModality,
       finalZone,
+      finalZone,
+      parsedLat,
+      parsedLng,
       finalImages
     ];
 
@@ -241,12 +280,30 @@ const getObjects = async (req, res, next) => {
     let paramIndex = 1;
 
     // Si se solicitan los objetos propios del usuario autenticado (para gestión/edición)
-    if (my_objects === 'true' && req.user) {
-      conditions.push(`o.id_usuario = $${paramIndex++}`);
-      values.push(req.user.id);
+    const isMyObjects = my_objects === 'true' || my_objects === true;
+    let userId = req.user ? Number(req.user.id || req.user.id_usuario) : null;
+
+    if (isMyObjects && !userId && req.headers && req.headers.authorization) {
+      try {
+        const token = req.headers.authorization.replace('Bearer ', '').trim();
+        const decoded = verifyToken(token);
+        if (decoded && decoded.id) userId = Number(decoded.id);
+      } catch (e) {}
+    }
+
+    if (isMyObjects) {
+      if (userId) {
+        conditions.push(`COALESCE(o.usuario_id, o.id_propietario, o.propietario_id, o.id_usuario) = $${paramIndex++}`);
+        values.push(userId);
+      } else {
+        // Si pide my_objects pero no está autenticado, no devolver el catálogo público
+        conditions.push('1 = 0');
+      }
     } else {
       // Regla CA1: El catálogo público solo muestra objetos disponibles
       conditions.push(`o.estado = 'disponible'`);
+      // Regla HU-26: Excluir publicaciones ocultas por moderación
+      conditions.push(`(o.oculto IS FALSE OR o.oculto IS NULL)`);
     }
 
     // HU-10 CA1: Búsqueda por texto en nombre o descripción
@@ -281,8 +338,9 @@ const getObjects = async (req, res, next) => {
 
     // HU-11: Filtro por zona general
     if (zona && zona.trim()) {
-      conditions.push(`o.ubicacion ILIKE $${paramIndex++}`);
+      conditions.push(`(o.ubicacion ILIKE $${paramIndex} OR o.direccion ILIKE $${paramIndex})`);
       values.push(`%${zona.trim()}%`);
+      paramIndex++;
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -296,6 +354,9 @@ const getObjects = async (req, res, next) => {
         o.categoria,
         o.tipo_disponibilidad,
         o.ubicacion,
+        COALESCE(o.direccion, o.ubicacion) AS direccion,
+        o.latitud,
+        o.longitud,
         o.imagenes,
         o.estado,
         o.fecha_publicacion,
@@ -340,6 +401,9 @@ const getObjectById = async (req, res, next) => {
         o.categoria,
         o.tipo_disponibilidad,
         o.ubicacion,
+        COALESCE(o.direccion, o.ubicacion) AS direccion,
+        o.latitud,
+        o.longitud,
         o.imagenes,
         o.estado,
         o.fecha_publicacion,
@@ -393,7 +457,12 @@ const updateObject = async (req, res, next) => {
       imagen,
       photoUri,
       ubicacion,
-      zona
+      direccion,
+      zona,
+      latitud,
+      lat,
+      longitud,
+      lng
     } = req.body;
 
     // 1. Verificar existencia del objeto y propiedad del usuario (CA1)
@@ -444,7 +513,19 @@ const updateObject = async (req, res, next) => {
       ? normalizeModality(tipo_disponibilidad || modalidad)
       : currentObj.tipo_disponibilidad;
 
-    const nuevaUbicacion = (ubicacion !== undefined ? ubicacion.trim() : (zona !== undefined ? zona.trim() : currentObj.ubicacion));
+    const rawUpdateAddress = [ubicacion, direccion, zona].find(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    );
+    const nuevaUbicacion = rawUpdateAddress ? rawUpdateAddress.trim() : currentObj.ubicacion;
+
+    const rawLat = latitud !== undefined ? latitud : lat;
+    const rawLng = longitud !== undefined ? longitud : lng;
+    const nuevaLatitud = rawLat !== undefined
+      ? (rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null)
+      : (rawUpdateAddress && rawUpdateAddress.trim() !== currentObj.ubicacion ? null : currentObj.latitud);
+    const nuevaLongitud = rawLng !== undefined
+      ? (rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null)
+      : (rawUpdateAddress && rawUpdateAddress.trim() !== currentObj.ubicacion ? null : currentObj.longitud);
 
     // Imágenes normalizadas a archivos estáticos (/uploads) y URLs limpias
     let nuevasImagenes = currentObj.imagenes;
@@ -472,9 +553,12 @@ const updateObject = async (req, res, next) => {
         descripcion = $2, 
         categoria = $3, 
         tipo_disponibilidad = $4, 
-        ubicacion = $5, 
-        imagenes = $6
-      WHERE id = $7
+        ubicacion = $5,
+        direccion = $6,
+        latitud = $7,
+        longitud = $8,
+        imagenes = $9
+      WHERE id = $10
       RETURNING *
     `;
 
@@ -484,6 +568,9 @@ const updateObject = async (req, res, next) => {
       nuevaCategoria,
       nuevaModalidad,
       nuevaUbicacion,
+      nuevaUbicacion,
+      nuevaLatitud,
+      nuevaLongitud,
       nuevasImagenes,
       id
     ];
@@ -553,11 +640,99 @@ const withdrawObject = async (req, res, next) => {
   }
 };
 
+/**
+ * HU-24: Retorna los objetos con mayor cantidad de solicitudes/préstamos registrados
+ * GET /api/objects/popular
+ */
+const getPopularObjects = async (req, res, next) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 6;
+
+    const query = `
+      SELECT 
+        o.id AS id,
+        o.id AS objeto_id,
+        o.id_usuario,
+        o.nombre,
+        o.descripcion,
+        o.categoria,
+        o.estado,
+        o.tipo_disponibilidad,
+        o.imagenes,
+        o.ubicacion,
+        COALESCE(o.direccion, o.ubicacion) AS direccion,
+        o.latitud,
+        o.longitud,
+        u.nombre AS propietario_nombre,
+        u.ubicacion_general AS propietario_ubicacion,
+        COALESCE(u.reputacion, 5.0) AS propietario_reputacion,
+        COUNT(p.id)::int AS total_solicitudes
+      FROM objetos o
+      INNER JOIN prestamos p ON o.id = p.objeto_id
+      INNER JOIN usuarios u ON o.id_usuario = u.id
+      WHERE o.estado != 'retirado' AND (o.oculto IS FALSE OR o.oculto IS NULL)
+      GROUP BY o.id, u.nombre, u.ubicacion_general, u.reputacion
+      HAVING COUNT(p.id) >= 1
+      ORDER BY total_solicitudes DESC
+      LIMIT $1;
+    `;
+
+    const result = await db.query(query, [limit]);
+    const objects = result.rows.map((obj) => formatObjectImages(obj, req));
+
+    return res.status(200).json({
+      success: true,
+      count: objects.length,
+      objects
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getObjetosPopulares = getPopularObjects;
+
+/**
+ * HU-07, HU-08: Listar los objetos del usuario autenticado (Mis Publicaciones)
+ * GET /api/objects/user o GET /api/objects/mis-objetos
+ * Filtra estrictamente por el ID del usuario extraído del token JWT (req.user)
+ */
+const getUserObjects = async (req, res) => {
+  try {
+    const userId = Number(req.user?.id || req.user?.id_usuario);
+
+    if (!userId) {
+      return res.status(401).json({ message: 'Usuario no autenticado.' });
+    }
+
+    // Consulta filtrada estrictamente por el propietario (usuario_id o id_propietario)
+    const query = `
+      SELECT o.* 
+      FROM objetos o
+      WHERE COALESCE(o.usuario_id, o.id_propietario, o.propietario_id, o.id_usuario) = $1
+      ORDER BY COALESCE(o.creado_en, o.fecha_publicacion) DESC;
+    `;
+
+    const result = await db.query(query, [userId]);
+    const formattedRows = result.rows.map((row) => formatObjectImages(row, req));
+    return res.json(formattedRows);
+  } catch (error) {
+    console.error('Error al obtener mis publicaciones:', error);
+    return res.status(500).json({ message: 'Error interno del servidor.' });
+  }
+};
+
+const misObjetos = getUserObjects;
+
 module.exports = {
   createObject,
   getObjects,
   getObjectById,
   updateObject,
   withdrawObject,
-  uploadObjectImage
+  uploadObjectImage,
+  getPopularObjects,
+  getObjetosPopulares,
+  getUserObjects,
+  misObjetos
 };

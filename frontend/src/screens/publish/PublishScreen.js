@@ -13,11 +13,13 @@ import {
   ActionSheetIOS
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
 import Colors, { SICILY_PALETTE } from '../../constants/colors';
 import { ObjectService, uploadImage } from '../../services/objectService';
 import { resolveImageUrl } from '../../services/api';
+import { geocodeAddressSafely } from '../../utils/privacyLocation';
 
 const MODALITIES = [
   { id: 'prestamo', label: 'Préstamo', iconName: 'swap-horizontal-outline' },
@@ -169,12 +171,35 @@ export default function PublishScreen({ navigation }) {
     try {
       setPublishing(true);
 
+      let cityHint = '';
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm?.granted) {
+          const lastPos = await Location.getLastKnownPositionAsync();
+          if (lastPos?.coords) {
+            const rev = await Location.reverseGeocodeAsync({
+              latitude: lastPos.coords.latitude,
+              longitude: lastPos.coords.longitude
+            });
+            if (rev && rev[0]) {
+              cityHint = rev[0].city || rev[0].subregion || '';
+            }
+          }
+        }
+      } catch (e) {
+        // Silencioso: nunca interrumpe la publicación
+      }
+
+      const geoCoords = await geocodeAddressSafely(finalZone, cityHint);
+
       const objectPayload = {
         nombre: title.trim(),
         descripcion: description.trim(),
         categoria: category,
         tipo_disponibilidad: modality,
         ubicacion: finalZone,
+        direccion: finalZone,
+        ...(geoCoords ? { latitud: geoCoords.latitude, longitud: geoCoords.longitude } : {}),
         imagenes: photos
       };
 

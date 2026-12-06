@@ -7,13 +7,24 @@ const {
   getObjectById,
   updateObject,
   withdrawObject,
-  uploadObjectImage
+  uploadObjectImage,
+  getPopularObjects,
+  getUserObjects,
+  misObjetos
 } = require('../controllers/objeto.controller');
 
 const router = Router();
 
 // Subida de imagen para objetos (retorna URL accesible en /uploads)
 router.post('/upload', upload.any(), uploadObjectImage);
+
+// HU-24: Objetos más solicitados (debe ir antes de /:id para evitar conflicto)
+router.get('/popular', getPopularObjects);
+
+// HU-07, HU-08: Mis publicaciones (debe ir antes de /:id para evitar conflicto)
+router.get('/user', authMiddleware, getUserObjects);
+router.get('/mis-objetos', authMiddleware, getUserObjects);
+router.get('/my-objects', authMiddleware, getUserObjects);
 
 // Catálogo público, búsqueda y filtros
 router.get('/', getObjects);

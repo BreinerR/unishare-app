@@ -16,6 +16,7 @@ import MainTabNavigator from './MainTabNavigator';
 // Pantallas de Detalle y Edición de Objetos
 import ItemDetailScreen from '../screens/items/ItemDetailScreen';
 import EditObjectScreen from '../screens/items/EditObjectScreen';
+import AdminScreen from '../screens/admin/AdminScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -89,10 +90,46 @@ export default function RootNavigator() {
               }}
             />
             <Stack.Screen
+              name="ItemDetailScreen"
+              component={ItemDetailScreen}
+              options={{
+                title: 'Detalle del Artículo',
+                headerTitleAlign: 'center',
+                headerTintColor: '#FFFFFF',
+                headerStyle: {
+                  backgroundColor: SICILY_PALETTE.azulProfundo
+                }
+              }}
+            />
+            <Stack.Screen
+              name="DetalleObjeto"
+              component={ItemDetailScreen}
+              options={{
+                title: 'Detalle del Artículo',
+                headerTitleAlign: 'center',
+                headerTintColor: '#FFFFFF',
+                headerStyle: {
+                  backgroundColor: SICILY_PALETTE.azulProfundo
+                }
+              }}
+            />
+            <Stack.Screen
               name="EditObject"
               component={EditObjectScreen}
               options={{
                 title: 'Editar Publicación',
+                headerTitleAlign: 'center',
+                headerTintColor: '#FFFFFF',
+                headerStyle: {
+                  backgroundColor: SICILY_PALETTE.azulProfundo
+                }
+              }}
+            />
+            <Stack.Screen
+              name="AdminScreen"
+              component={AdminScreen}
+              options={{
+                title: 'Panel de Administración',
                 headerTitleAlign: 'center',
                 headerTintColor: '#FFFFFF',
                 headerStyle: {

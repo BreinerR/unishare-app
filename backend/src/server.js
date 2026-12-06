@@ -2,6 +2,8 @@ require('dotenv').config();
 const app = require('./app');
 const { pool } = require('./config/db');
 const { migratePrestamosAndCalificaciones } = require('./db/migrate_prestamos_calificaciones');
+const { migrateTruequesAndNotificaciones } = require('./db/migrate_trueques_notificaciones');
+const { migrateAdminAndReportes } = require('./db/migrate_admin_reportes');
 
 const PORT = process.env.PORT || 5000;
 
@@ -18,6 +20,12 @@ pool.query('SELECT NOW()')
 
       // Asegurar tablas y columnas para el flujo de préstamos y calificaciones
       await migratePrestamosAndCalificaciones(pool);
+
+      // Asegurar tablas y columnas para trueques, puntos de encuentro y notificaciones (HU-16 a HU-19)
+      await migrateTruequesAndNotificaciones(pool);
+
+      // Asegurar esquema para administración, moderación y reportes (HU-25 a HU-27)
+      await migrateAdminAndReportes(pool);
     } catch (migErr) {
       console.warn('! Advertencia en verificación de esquema:', migErr.message);
     }

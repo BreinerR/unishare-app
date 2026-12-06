@@ -17,16 +17,21 @@ import { useAuth } from '../../context/AuthContext';
 import Colors, { SICILY_PALETTE } from '../../constants/colors';
 import { ObjectService } from '../../services/objectService';
 import { LoanService } from '../../services/loanService';
+import { TradeService } from '../../services/tradeService';
+import MeetingPointModal, { PRESET_MEETING_POINTS } from '../../components/MeetingPointModal';
+import ReportModal from '../../components/ReportModal';
 import { resolveImageUrl } from '../../services/api';
 
 export default function ItemDetailScreen({ route, navigation }) {
   const { user } = useAuth();
-  const { objectId, item: initialItem } = route.params || {};
+  const { objectId, id, item: initialItem } = route.params || {};
+  const effectiveId = objectId || id || (initialItem && (initialItem.id || initialItem.objeto_id));
 
   const [item, setItem] = useState(initialItem || null);
-  const [loading, setLoading] = useState(!initialItem);
+  const [loading, setLoading] = useState(!initialItem && !!effectiveId);
   const [withdrawing, setWithdrawing] = useState(false);
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
+  const [reportModalVisible, setReportModalVisible] = useState(false);
 
   // Estados para el Modal de Solicitud de Préstamo (HU-12)
   const getTodayStr = () => new Date().toISOString().split('T')[0];
@@ -104,16 +109,100 @@ export default function ItemDetailScreen({ route, navigation }) {
     }
   };
 
-  useEffect(() => {
-    if (objectId) {
-      loadObjectDetail();
-    }
-  }, [objectId]);
+  // Estados para el Modal de Propuesta de Trueque (HU-16 & HU-18)
+  const [tradeModalVisible, setTradeModalVisible] = useState(false);
+  const [myTradeObjects, setMyTradeObjects] = useState([]);
+  const [loadingMyTradeObjects, setLoadingMyTradeObjects] = useState(false);
+  const [selectedOfferedObjectId, setSelectedOfferedObjectId] = useState(null);
+  const [meetingPointModalVisible, setMeetingPointModalVisible] = useState(false);
+  const [tradeMeetingPoint, setTradeMeetingPoint] = useState({
+    punto_encuentro_nombre: PRESET_MEETING_POINTS[0].nombre,
+    punto_encuentro_lat: PRESET_MEETING_POINTS[0].lat,
+    punto_encuentro_lng: PRESET_MEETING_POINTS[0].lng
+  });
+  const [tradeMessage, setTradeMessage] = useState('');
+  const [submittingTrade, setSubmittingTrade] = useState(false);
+  const [tradeModalError, setTradeModalError] = useState('');
 
-  const loadObjectDetail = async () => {
+  const loadUserTradeObjects = async () => {
+    try {
+      setLoadingMyTradeObjects(true);
+      const res = await ObjectService.getObjects({ my_objects: 'true' });
+      if (res.success && Array.isArray(res.objects)) {
+        const available = res.objects.filter(
+          (o) => (o.estado || '').toLowerCase() === 'disponible' && o.id !== item?.id
+        );
+        setMyTradeObjects(available);
+        if (available.length > 0) {
+          setSelectedOfferedObjectId(available[0].id);
+        }
+      }
+    } catch (e) {
+      console.warn('Error cargando objetos del usuario para trueque:', e);
+    } finally {
+      setLoadingMyTradeObjects(false);
+    }
+  };
+
+  const openTradeModal = () => {
+    if (isOwner) {
+      Alert.alert('Acción no permitida', 'No puedes proponer un trueque sobre tu propio objeto.');
+      return;
+    }
+    setTradeModalError('');
+    setTradeMessage('');
+    setTradeModalVisible(true);
+    loadUserTradeObjects();
+  };
+
+  const handleSubmitTrade = async () => {
+    if (!selectedOfferedObjectId) {
+      setTradeModalError('Debes seleccionar un artículo de tu propiedad para ofrecer en el trueque.');
+      return;
+    }
+    if (!tradeMeetingPoint || !tradeMeetingPoint.punto_encuentro_nombre) {
+      setTradeModalError('Debes seleccionar un punto de encuentro seguro.');
+      return;
+    }
+
+    try {
+      setSubmittingTrade(true);
+      setTradeModalError('');
+      await TradeService.proponerTrueque({
+        objeto_ofrecido_id: selectedOfferedObjectId,
+        objeto_deseado_id: item.id,
+        punto_encuentro_nombre: tradeMeetingPoint.punto_encuentro_nombre,
+        punto_encuentro_lat: tradeMeetingPoint.punto_encuentro_lat,
+        punto_encuentro_lng: tradeMeetingPoint.punto_encuentro_lng,
+        mensaje: tradeMessage.trim()
+      });
+
+      setTradeModalVisible(false);
+      Alert.alert(
+        'Propuesta de Trueque Enviada',
+        `Tu oferta de trueque para "${item.nombre}" ha sido enviada al propietario (${item.propietario_nombre || 'vecino'}).\n\nPunto acordado: ${tradeMeetingPoint.punto_encuentro_nombre}.\nPodrás seguir la propuesta en tu perfil.`,
+        [
+          { text: 'Ver en Mi Perfil', onPress: () => navigation.navigate('Perfil') },
+          { text: 'Aceptar' }
+        ]
+      );
+    } catch (err) {
+      setTradeModalError(err.message || 'Error al enviar la propuesta de trueque.');
+    } finally {
+      setSubmittingTrade(false);
+    }
+  };
+
+  useEffect(() => {
+    if (effectiveId) {
+      loadObjectDetail(effectiveId);
+    }
+  }, [effectiveId]);
+
+  const loadObjectDetail = async (idToFetch = effectiveId) => {
     try {
       setLoading(true);
-      const res = await ObjectService.getObjectById(objectId);
+      const res = await ObjectService.getObjectById(idToFetch);
       if (res.success && res.object) {
         setItem(res.object);
       }
@@ -170,22 +259,10 @@ export default function ItemDetailScreen({ route, navigation }) {
       openLoanModal();
       return;
     }
-    Alert.alert(
-      'Ofrecer Trueque a Vecino',
-      `¿Deseas enviar una propuesta a ${item.propietario_nombre || 'el vecino'} para coordinar el intercambio en ${item.ubicacion}?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Confirmar Solicitud',
-          onPress: () => {
-            Alert.alert(
-              'Propuesta Enviada',
-              `El vecino ${item.propietario_nombre || 'propietario'} ha recibido tu propuesta. Podrán coordinar el punto de entrega seguro en ${item.ubicacion}.`
-            );
-          }
-        }
-      ]
-    );
+    if (tipo === 'trueque') {
+      openTradeModal();
+      return;
+    }
   };
 
   if (loading) {
@@ -266,7 +343,7 @@ export default function ItemDetailScreen({ route, navigation }) {
         <View style={styles.zoneRow}>
           <View style={styles.zoneSubRow}>
             <Ionicons name="location-outline" size={15} color={SICILY_PALETTE.textoMedio} />
-            <Text style={styles.zoneText}>{item.ubicacion}</Text>
+            <Text style={styles.zoneText}>{item.direccion || item.ubicacion}</Text>
           </View>
           <Text style={styles.privacyNote}>Punto de entrega público</Text>
         </View>
@@ -370,6 +447,17 @@ export default function ItemDetailScreen({ route, navigation }) {
               </TouchableOpacity>
             ) : null}
           </View>
+        )}
+
+        {!isOwner && (
+          <TouchableOpacity
+            style={styles.reportItemBtn}
+            onPress={() => setReportModalVisible(true)}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="flag-outline" size={14} color="#D32F2F" style={{ marginRight: 6 }} />
+            <Text style={styles.reportItemBtnText}>Reportar publicación o incumplimiento</Text>
+          </TouchableOpacity>
         )}
       </View>
 
@@ -527,6 +615,222 @@ export default function ItemDetailScreen({ route, navigation }) {
           </View>
         </View>
       </Modal>
+
+      {/* Modal de Propuesta de Trueque (HU-16 & HU-18) */}
+      <Modal
+        visible={tradeModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setTradeModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxHeight: '92%' }]}>
+            {/* Header del Modal */}
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderTitleRow}>
+                <View style={[styles.modalHeaderIconBadge, { backgroundColor: SICILY_PALETTE.amarilloSuave }]}>
+                  <Ionicons name="repeat" size={18} color="#8A5D00" />
+                </View>
+                <Text style={styles.modalTitle}>Proponer Trueque</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setTradeModalVisible(false)}
+                style={styles.modalCloseBtn}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Ionicons name="close" size={22} color={SICILY_PALETTE.textoMedio} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 10 }}>
+              {/* Resumen del Objeto Deseado */}
+              <Text style={styles.modalFieldLabel}>Artículo que deseas recibir:</Text>
+              <View style={styles.modalItemPreview}>
+                <Image source={{ uri: currentPhoto }} style={styles.modalItemImg} />
+                <View style={styles.modalItemDetails}>
+                  <Text style={styles.modalItemName} numberOfLines={1}>{item.nombre}</Text>
+                  <Text style={styles.modalItemOwner}>
+                    Propietario: {item.propietario_nombre || 'Miembro Comunitario'}
+                  </Text>
+                  <Text style={styles.modalItemZone} numberOfLines={1}>
+                    Zona: {item.ubicacion}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Error Banner si aplica */}
+              {tradeModalError ? (
+                <View style={styles.modalErrorBox}>
+                  <Ionicons name="alert-circle-outline" size={16} color={Colors.error} />
+                  <Text style={styles.modalErrorText}>{tradeModalError}</Text>
+                </View>
+              ) : null}
+
+              {/* Selector de Objeto Ofrecido por el Usuario */}
+              <Text style={[styles.modalFieldLabel, { marginTop: 12 }]}>
+                Selecciona cuál de tus artículos ofreces a cambio: *
+              </Text>
+
+              {loadingMyTradeObjects ? (
+                <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+                  <ActivityIndicator size="small" color={SICILY_PALETTE.azulProfundo} />
+                  <Text style={{ fontSize: 12, color: '#6C757D', marginTop: 6 }}>
+                    Cargando tus artículos disponibles...
+                  </Text>
+                </View>
+              ) : myTradeObjects.length === 0 ? (
+                <View style={styles.noObjectsWarningBox}>
+                  <Ionicons name="alert-circle-outline" size={20} color="#8A5D00" />
+                  <Text style={styles.noObjectsWarningText}>
+                    No tienes artículos disponibles publicados. Publica un objeto primero para poder ofrecerlo en trueque.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.goToPublishBtn}
+                    onPress={() => {
+                      setTradeModalVisible(false);
+                      navigation.navigate('Publicar');
+                    }}
+                  >
+                    <Text style={styles.goToPublishBtnText}>Publicar un Artículo</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={styles.tradeObjectsList}>
+                  {myTradeObjects.map((obj) => {
+                    const isSelected = selectedOfferedObjectId === obj.id;
+                    const objImg = Array.isArray(obj.imagenes) && obj.imagenes.length > 0
+                      ? resolveImageUrl(obj.imagenes[0])
+                      : 'https://images.unsplash.com/photo-1581235720704-06d3acfcb36f?w=200';
+                    return (
+                      <TouchableOpacity
+                        key={obj.id}
+                        style={[
+                          styles.tradeObjectCard,
+                          isSelected && styles.tradeObjectCardSelected
+                        ]}
+                        onPress={() => {
+                          setSelectedOfferedObjectId(obj.id);
+                          setTradeModalError('');
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <Image source={{ uri: objImg }} style={styles.tradeObjectThumbnail} />
+                        <View style={{ flex: 1, marginLeft: 10 }}>
+                          <Text
+                            style={[
+                              styles.tradeObjectCardTitle,
+                              isSelected && styles.tradeObjectCardTitleSelected
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {obj.nombre}
+                          </Text>
+                          <Text style={styles.tradeObjectCardCategory}>
+                            {obj.categoria ? obj.categoria.toUpperCase() : 'GENERAL'}
+                          </Text>
+                        </View>
+                        <Ionicons
+                          name={isSelected ? 'radio-button-on' : 'radio-button-off'}
+                          size={20}
+                          color={isSelected ? SICILY_PALETTE.azulProfundo : '#ADB5BD'}
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Selector de Punto de Encuentro (HU-18) */}
+              <Text style={[styles.modalFieldLabel, { marginTop: 14 }]}>
+                Punto de Encuentro Convenido (HU-18): *
+              </Text>
+              <TouchableOpacity
+                style={styles.meetingPointPickerCard}
+                onPress={() => setMeetingPointModalVisible(true)}
+                activeOpacity={0.8}
+              >
+                <View style={styles.meetingPointIconBox}>
+                  <Ionicons name="location" size={20} color={SICILY_PALETTE.azulProfundo} />
+                </View>
+                <View style={{ flex: 1, marginLeft: 10 }}>
+                  <Text style={styles.meetingPointTitle} numberOfLines={1}>
+                    {tradeMeetingPoint?.punto_encuentro_nombre || 'Seleccionar Punto de Encuentro'}
+                  </Text>
+                  <Text style={styles.meetingPointSubtitle}>
+                    Toca para cambiar ubicación en el mapa/campus
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color="#6C757D" />
+              </TouchableOpacity>
+
+              {/* Mensaje opcional */}
+              <Text style={[styles.modalFieldLabel, { marginTop: 14 }]}>
+                Mensaje o propuesta para el propietario (opcional)
+              </Text>
+              <TextInput
+                style={styles.modalTextArea}
+                value={tradeMessage}
+                onChangeText={setTradeMessage}
+                placeholder="Ej. Hola vecino, te ofrezco mi artículo en excelentes condiciones para intercambio."
+                placeholderTextColor={SICILY_PALETTE.textoMuted}
+                multiline={true}
+                numberOfLines={3}
+                textAlignVertical="top"
+              />
+            </ScrollView>
+
+            {/* Botones de Acción */}
+            <View style={styles.modalActionsRow}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setTradeModalVisible(false)}
+                disabled={submittingTrade}
+              >
+                <Text style={styles.modalCancelBtnText}>Cancelar</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.modalSubmitBtn,
+                  (submittingTrade || myTradeObjects.length === 0) && styles.btnDisabled
+                ]}
+                onPress={handleSubmitTrade}
+                disabled={submittingTrade || myTradeObjects.length === 0}
+                activeOpacity={0.85}
+              >
+                {submittingTrade ? (
+                  <ActivityIndicator color={SICILY_PALETTE.textoOscuro} size="small" />
+                ) : (
+                  <>
+                    <Ionicons name="repeat" size={18} color={SICILY_PALETTE.textoOscuro} />
+                    <Text style={styles.modalSubmitBtnText}>Enviar Propuesta</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Punto de Encuentro (HU-18) */}
+      <MeetingPointModal
+        visible={meetingPointModalVisible}
+        onClose={() => setMeetingPointModalVisible(false)}
+        initialPoint={tradeMeetingPoint}
+        onSelectPoint={(p) => setTradeMeetingPoint(p)}
+      />
+
+      {/* Modal de Reporte de Incumplimiento (HU-27) */}
+      {item && (
+        <ReportModal
+          visible={reportModalVisible}
+          onClose={() => setReportModalVisible(false)}
+          objetoId={item.id}
+          objetoNombre={item.nombre}
+          usuarioReportadoId={item.id_usuario}
+          usuarioReportadoNombre={item.propietario_nombre}
+        />
+      )}
     </ScrollView>
   );
 }
@@ -1093,5 +1397,113 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     color: SICILY_PALETTE.textoOscuro
+  },
+  noObjectsWarningBox: {
+    backgroundColor: '#FFF8E1',
+    borderWidth: 1,
+    borderColor: '#FFE082',
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+    marginBottom: 10
+  },
+  noObjectsWarningText: {
+    fontSize: 12,
+    color: '#8A5D00',
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 16
+  },
+  goToPublishBtn: {
+    marginTop: 10,
+    backgroundColor: SICILY_PALETTE.azulProfundo,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8
+  },
+  goToPublishBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700'
+  },
+  tradeObjectsList: {
+    gap: 8,
+    marginBottom: 6
+  },
+  tradeObjectCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    padding: 10
+  },
+  tradeObjectCardSelected: {
+    borderColor: SICILY_PALETTE.azulProfundo,
+    backgroundColor: '#F1F6FE'
+  },
+  tradeObjectThumbnail: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    backgroundColor: '#E9ECEF'
+  },
+  tradeObjectCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: SICILY_PALETTE.textoOscuro
+  },
+  tradeObjectCardTitleSelected: {
+    color: SICILY_PALETTE.azulProfundo
+  },
+  tradeObjectCardCategory: {
+    fontSize: 10,
+    color: SICILY_PALETTE.textoMedio,
+    marginTop: 2
+  },
+  meetingPointPickerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 6
+  },
+  meetingPointIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#EBF3FE',
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  meetingPointTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: SICILY_PALETTE.textoOscuro
+  },
+  meetingPointSubtitle: {
+    fontSize: 11,
+    color: SICILY_PALETTE.textoMedio,
+    marginTop: 2
+  },
+  reportItemBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#FFF5F5',
+    borderWidth: 1,
+    borderColor: '#FFCDD2'
+  },
+  reportItemBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#D32F2F'
   }
 });

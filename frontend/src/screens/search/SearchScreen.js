@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import Colors, { SICILY_PALETTE } from '../../constants/colors';
 import { ObjectService } from '../../services/objectService';
 import { resolveImageUrl } from '../../services/api';
+import { geocodeAddressSafely } from '../../utils/privacyLocation';
 
 const { width } = Dimensions.get('window');
 
@@ -75,6 +76,9 @@ export default function SearchScreen({ navigation }) {
   // Ubicación del usuario gestionada de forma fluida y en segundo plano
   const [userLocation, setUserLocation] = useState(DEFAULT_COORDS);
   const [userSectorName, setUserSectorName] = useState('Sector Parque Central');
+  const [userCity, setUserCity] = useState('');
+  const [geocodedCoords, setGeocodedCoords] = useState({});
+  const geocodedKeysRef = useRef({});
 
   // Obtener ubicación GPS en segundo plano
   useEffect(() => {
@@ -106,6 +110,7 @@ export default function SearchScreen({ navigation }) {
               const place = reverse[0];
               const sector = place.district || place.subregion || place.city || 'Sector Activo';
               setUserSectorName(sector);
+              setUserCity(place.city || place.subregion || '');
             }
           }
         }
@@ -163,9 +168,72 @@ export default function SearchScreen({ navigation }) {
     }
   }, [viewMode, userLocation]);
 
-  // Coordenadas calculadas por sector barrial para proteger privacidad residencial
+  const getSavedItemCoords = (item) => {
+    const rawLat = item?.latitud ?? item?.lat;
+    const rawLng = item?.longitud ?? item?.lng;
+    if (
+      rawLat === null || rawLat === undefined || rawLat === '' ||
+      rawLng === null || rawLng === undefined || rawLng === ''
+    ) {
+      return null;
+    }
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+      return { latitude: lat, longitude: lng };
+    }
+    return null;
+  };
+
+  // Geocodificar direcciones personalizadas de objetos que no tengan coordenadas guardadas
+  useEffect(() => {
+    let cancelled = false;
+
+    const resolveMissingCoords = async () => {
+      for (const item of objects) {
+        if (cancelled) break;
+        if (getSavedItemCoords(item)) continue;
+
+        const address = (item.direccion || item.ubicacion || '').trim();
+        if (!address) continue;
+
+        const locLower = address.toLowerCase();
+        const matchesCentroid = Object.keys(ZONE_CENTROIDS).some((key) => locLower.includes(key));
+        if (matchesCentroid) continue;
+
+        const cacheKey = `${item.id}:${address}`;
+        if (geocodedKeysRef.current[cacheKey]) continue;
+        geocodedKeysRef.current[cacheKey] = true;
+
+        const coords = await geocodeAddressSafely(address, userCity);
+        if (!cancelled && coords) {
+          setGeocodedCoords((prev) => ({
+            ...prev,
+            [item.id]: coords
+          }));
+        }
+      }
+    };
+
+    if (objects.length > 0) {
+      resolveMissingCoords();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [objects, userCity]);
+
+  // Coordenadas: prioridad a coordenadas guardadas del objeto -> geocodificadas -> centroide de sector
   const getObjectCoords = (item, idx) => {
-    const locText = (item.ubicacion || '').toLowerCase();
+    const saved = getSavedItemCoords(item);
+    if (saved) return saved;
+
+    if (geocodedCoords[item.id]) {
+      return geocodedCoords[item.id];
+    }
+
+    const locText = (item.direccion || item.ubicacion || '').toLowerCase();
     let base = { latitude: userLocation.latitude, longitude: userLocation.longitude };
 
     for (const [key, coords] of Object.entries(ZONE_CENTROIDS)) {
@@ -276,12 +344,13 @@ export default function SearchScreen({ navigation }) {
             {/* Pines de los objetos disponibles en la comunidad */}
             {objects.map((item, idx) => {
               const coords = getObjectCoords(item, idx);
+              const displayAddress = item.direccion || item.ubicacion || 'Sector Comunitario';
               return (
                 <Marker
-                  key={item.id}
+                  key={`marker_${item.id}_${coords.latitude.toFixed(4)}_${coords.longitude.toFixed(4)}`}
                   coordinate={coords}
                   title={item.nombre}
-                  description={`${item.tipo_disponibilidad === 'trueque' ? 'Trueque' : 'Préstamo'} • ${item.ubicacion}`}
+                  description={`${item.tipo_disponibilidad === 'trueque' ? 'Trueque' : 'Préstamo'} • ${displayAddress}`}
                   onCalloutPress={() => navigation.navigate('ItemDetail', { objectId: item.id, item })}
                 >
                   <View style={styles.itemPinBadge}>
@@ -294,7 +363,7 @@ export default function SearchScreen({ navigation }) {
                   <Callout tooltip>
                     <View style={styles.calloutCard}>
                       <Text style={styles.calloutTitle} numberOfLines={1}>{item.nombre}</Text>
-                      <Text style={styles.calloutSubtitle}>{item.ubicacion}</Text>
+                      <Text style={styles.calloutSubtitle}>{displayAddress}</Text>
                       <View style={styles.calloutBadgeRow}>
                         <Text style={styles.calloutBadgeText}>
                           {item.tipo_disponibilidad === 'trueque' ? 'Trueque' : 'Préstamo'}
@@ -452,7 +521,7 @@ export default function SearchScreen({ navigation }) {
                         {item.nombre}
                       </Text>
                       <Text style={styles.itemZoneText} numberOfLines={1}>
-                        📍 {item.ubicacion}
+                        📍 {item.direccion || item.ubicacion}
                       </Text>
 
                       <View style={styles.ownerFooterRow}>

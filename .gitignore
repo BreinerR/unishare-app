@@ -1,0 +1,6 @@
+
+node_modules/
+.env
+*.zip
+unishare_proyecto_limpio.zip
+.expo/

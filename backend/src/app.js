@@ -42,6 +42,7 @@ app.use('/api/trueques', require('./routes/trueque.routes'));
 app.use('/api/calificaciones', require('./routes/calificacion.routes'));
 app.use('/api/notificaciones', require('./routes/notificacion.routes'));
 app.use('/api/reportes', require('./routes/reporte.routes'));
+app.use('/api/admin', require('./routes/admin.routes'));
 
 // Middleware de manejo de errores global
 app.use(require('./middlewares/errorHandler'));

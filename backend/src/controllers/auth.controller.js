@@ -116,7 +116,9 @@ const login = async (req, res, next) => {
 
     // 2. Buscar usuario en base de datos
     const userResult = await db.query(
-      `SELECT id, nombre, correo, password_hash, profile_image, ubicacion_general, reputacion, rol, estado_cuenta, fecha_registro
+      `SELECT id, nombre, correo, password_hash, profile_image, ubicacion_general, reputacion, rol, estado_cuenta, fecha_registro,
+              COALESCE(activo, true) AS activo,
+              COALESCE(es_admin, false) AS es_admin
        FROM usuarios 
        WHERE LOWER(correo) = $1`,
       [emailNormalizado]
@@ -130,12 +132,14 @@ const login = async (req, res, next) => {
     }
 
     const user = userResult.rows[0];
+    user.es_admin = Boolean(user.es_admin || user.rol === 'admin');
+    user.activo = user.activo !== false;
 
-    // 3. Verificar estado de la cuenta
-    if (user.estado_cuenta !== 'activo') {
+    // 3. Verificar estado de la cuenta (HU-25)
+    if (user.activo === false || (user.estado_cuenta && user.estado_cuenta !== 'activo')) {
       return res.status(403).json({
         success: false,
-        message: 'Tu cuenta comunitaria se encuentra inactiva o suspendida. Por favor contacta al equipo de soporte.'
+        message: 'Tu cuenta se encuentra inactiva o ha sido desactivada por un administrador. Por favor contacta a soporte.'
       });
     }
 
@@ -152,7 +156,8 @@ const login = async (req, res, next) => {
     const token = generateToken({
       id: user.id,
       correo: user.correo,
-      rol: user.rol
+      rol: user.rol,
+      es_admin: user.es_admin
     });
 
     // 6. Sanitizar objeto usuario antes de enviar (sin hash de contraseña)
@@ -208,7 +213,9 @@ const googleLogin = async (req, res, next) => {
 
     // 1. Verificar si el usuario ya existe en PostgreSQL por su uid_auth o por su correo
     const existingResult = await db.query(
-      `SELECT id, uid_auth, nombre, correo, profile_image, ubicacion_general, reputacion, rol, estado_cuenta, fecha_registro
+      `SELECT id, uid_auth, nombre, correo, profile_image, ubicacion_general, reputacion, rol, estado_cuenta, fecha_registro,
+              COALESCE(activo, true) AS activo,
+              COALESCE(es_admin, false) AS es_admin
        FROM usuarios 
        WHERE uid_auth = $1 OR LOWER(correo) = $2`,
       [String(realGoogleUid), emailNormalizado]
@@ -219,11 +226,13 @@ const googleLogin = async (req, res, next) => {
     if (existingResult.rows.length > 0) {
       // Usuario ya existe en el sistema
       user = existingResult.rows[0];
+      user.es_admin = Boolean(user.es_admin || user.rol === 'admin');
+      user.activo = user.activo !== false;
 
-      if (user.estado_cuenta !== 'activo') {
+      if (user.activo === false || (user.estado_cuenta && user.estado_cuenta !== 'activo')) {
         return res.status(403).json({
           success: false,
-          message: 'Tu cuenta comunitaria se encuentra inactiva o suspendida.'
+          message: 'Tu cuenta comunitaria se encuentra inactiva o ha sido desactivada por un administrador.'
         });
       }
 
@@ -283,7 +292,8 @@ const googleLogin = async (req, res, next) => {
     const token = generateToken({
       id: user.id,
       correo: user.correo,
-      rol: user.rol
+      rol: user.rol,
+      es_admin: user.es_admin
     });
 
     return res.status(200).json({

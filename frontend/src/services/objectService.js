@@ -11,6 +11,21 @@ export const ObjectService = {
    * HU-09 & HU-10: Obtiene el catálogo de objetos disponibles con filtros opcionales
    */
   async getObjects(filters = {}) {
+    // Si se solicitan las publicaciones propias del usuario autenticado (HU-07, HU-08)
+    if (filters.my_objects === 'true' || filters.my_objects === true) {
+      try {
+        const res = await api.get('/objects/user');
+        const objectsList = Array.isArray(res) ? res : (res?.objects || []);
+        return {
+          success: true,
+          count: objectsList.length,
+          objects: objectsList
+        };
+      } catch (err) {
+        // Fallback a consulta tradicional
+      }
+    }
+
     const params = new URLSearchParams();
 
     if (filters.q) params.append('q', filters.q.trim());
@@ -34,6 +49,13 @@ export const ObjectService = {
    */
   async getObjectById(id) {
     return await api.get(`/objects/${id}`);
+  },
+
+  /**
+   * HU-07 & HU-08: Obtiene las publicaciones exclusivas del usuario autenticado
+   */
+  async getUserObjects() {
+    return await api.get('/objects/user');
   },
 
   /**
@@ -63,6 +85,13 @@ export const ObjectService = {
    */
   async withdrawObject(id) {
     return await api.delete(`/objects/${id}`);
+  },
+
+  /**
+   * HU-24: Obtener objetos más solicitados de la comunidad
+   */
+  async getPopularObjects(limit = 6) {
+    return await api.get(`/objects/popular?limit=${limit}`);
   }
 };
 

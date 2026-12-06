@@ -20,7 +20,9 @@ const getProfile = async (req, res, next) => {
         reputacion, 
         rol, 
         estado_cuenta, 
-        fecha_registro
+        fecha_registro,
+        COALESCE(activo, true) AS activo,
+        COALESCE(es_admin, false) AS es_admin
       FROM usuarios 
       WHERE id = $1
     `;
@@ -36,6 +38,8 @@ const getProfile = async (req, res, next) => {
 
     const userData = result.rows[0];
     userData.profile_image = userData.profile_image || null;
+    userData.es_admin = Boolean(userData.es_admin || userData.rol === 'admin');
+    userData.activo = userData.activo !== false;
 
     return res.status(200).json({
       success: true,
@@ -184,7 +188,74 @@ const updateProfile = async (req, res, next) => {
   }
 };
 
+/**
+ * HU-23: Obtener estadísticas y métricas comunitarias del usuario autenticado
+ * GET /api/users/stats
+ */
+const getUserStats = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+
+    // 1. Total de préstamos realizados (como solicitante/prestatario)
+    const prestamosRealizadosRes = await db.query(
+      `SELECT COUNT(*)::int AS total 
+       FROM prestamos 
+       WHERE solicitante_id = $1`,
+      [userId]
+    );
+    const prestamosRealizados = prestamosRealizadosRes.rows[0]?.total || 0;
+
+    // 2. Préstamos recibidos / prestados a otros (como propietario del objeto)
+    const prestamosRecibidosRes = await db.query(
+      `SELECT COUNT(*)::int AS total 
+       FROM prestamos 
+       WHERE propietario_id = $1`,
+      [userId]
+    );
+    const prestamosRecibidos = prestamosRecibidosRes.rows[0]?.total || 0;
+
+    // 3. Total de trueques completados exitosamente
+    const truequesCompletadosRes = await db.query(
+      `SELECT COUNT(*)::int AS total 
+       FROM trueques 
+       WHERE (solicitante_id = $1 OR propietario_id = $1) AND UPPER(estado::text) = 'FINALIZADA'`,
+      [userId]
+    );
+    const truequesCompletados = truequesCompletadosRes.rows[0]?.total || 0;
+
+    // 4. Conteo de préstamos vencidos
+    const prestamosVencidosRes = await db.query(
+      `SELECT COUNT(*)::int AS total 
+       FROM prestamos 
+       WHERE (solicitante_id = $1 OR propietario_id = $1) AND UPPER(estado::text) = 'VENCIDO'`,
+      [userId]
+    );
+    const prestamosVencidos = prestamosVencidosRes.rows[0]?.total || 0;
+
+    // 5. Promedio de reputación
+    const userRes = await db.query(
+      `SELECT COALESCE(reputacion, 5.0)::numeric AS reputacion FROM usuarios WHERE id = $1`,
+      [userId]
+    );
+    const reputacion = Number(userRes.rows[0]?.reputacion || 5.0);
+
+    return res.status(200).json({
+      success: true,
+      stats: {
+        prestamos_realizados: prestamosRealizados,
+        prestamos_recibidos: prestamosRecibidos,
+        trueques_completados: truequesCompletados,
+        prestamos_vencidos: prestamosVencidos,
+        promedio_reputacion: reputacion
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getProfile,
-  updateProfile
+  updateProfile,
+  getUserStats
 };

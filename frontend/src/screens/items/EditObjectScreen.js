@@ -13,10 +13,12 @@ import {
   ActionSheetIOS
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import Colors, { SICILY_PALETTE } from '../../constants/colors';
 import { ObjectService, uploadImage } from '../../services/objectService';
 import { resolveImageUrl } from '../../services/api';
+import { geocodeAddressSafely } from '../../utils/privacyLocation';
 
 const MODALITIES = [
   { id: 'prestamo', label: 'Préstamo', iconName: 'swap-horizontal-outline' },
@@ -41,7 +43,7 @@ export default function EditObjectScreen({ route, navigation }) {
   const [description, setDescription] = useState(item?.descripcion || '');
   const [category, setCategory] = useState(item?.categoria || 'herramientas');
   const [modality, setModality] = useState(item?.tipo_disponibilidad || 'prestamo');
-  const [zone, setZone] = useState(item?.ubicacion || 'Sector Comunitario General');
+  const [zone, setZone] = useState(item?.direccion || item?.ubicacion || 'Sector Comunitario General');
   const [photos, setPhotos] = useState(item?.imagenes || []);
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
@@ -171,12 +173,47 @@ export default function EditObjectScreen({ route, navigation }) {
 
       setUploadProgress('Guardando cambios en el catálogo...');
 
+      const finalZone = zone.trim() || item?.direccion || item?.ubicacion || 'Sector Comunitario General';
+      let latitud = item?.latitud ?? null;
+      let longitud = item?.longitud ?? null;
+
+      if (finalZone !== (item?.direccion || item?.ubicacion) || latitud === null || longitud === null) {
+        let cityHint = '';
+        try {
+          const perm = await Location.getForegroundPermissionsAsync();
+          if (perm?.granted) {
+            const lastPos = await Location.getLastKnownPositionAsync();
+            if (lastPos?.coords) {
+              const rev = await Location.reverseGeocodeAsync({
+                latitude: lastPos.coords.latitude,
+                longitude: lastPos.coords.longitude
+              });
+              if (rev && rev[0]) {
+                cityHint = rev[0].city || rev[0].subregion || '';
+              }
+            }
+          }
+        } catch (e) {}
+
+        const geoCoords = await geocodeAddressSafely(finalZone, cityHint);
+        if (geoCoords) {
+          latitud = geoCoords.latitude;
+          longitud = geoCoords.longitude;
+        } else if (finalZone !== (item?.direccion || item?.ubicacion)) {
+          latitud = null;
+          longitud = null;
+        }
+      }
+
       const updatePayload = {
         nombre: title.trim(),
         descripcion: description.trim(),
         categoria: category,
         tipo_disponibilidad: modality,
-        ubicacion: zone.trim(),
+        ubicacion: finalZone,
+        direccion: finalZone,
+        latitud,
+        longitud,
         imagenes: finalUrls
       };
 

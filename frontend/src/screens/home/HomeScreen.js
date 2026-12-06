@@ -14,6 +14,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../context/AuthContext';
 import Colors, { SICILY_PALETTE } from '../../constants/colors';
 import { ObjectService } from '../../services/objectService';
+import NotificationService from '../../services/notificationService';
+import NotificationModal from '../../components/NotificationModal';
+import OfflineService from '../../services/offlineService';
+import OfflineBanner from '../../components/common/OfflineBanner';
 import { resolveImageUrl } from '../../services/api';
 
 const CATEGORIES = [
@@ -30,8 +34,39 @@ export default function HomeScreen({ navigation }) {
   const { user } = useAuth();
   const [selectedCat, setSelectedCat] = useState('all');
   const [objects, setObjects] = useState([]);
+  const [popularObjects, setPopularObjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [notificationModalVisible, setNotificationModalVisible] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [isOffline, setIsOffline] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+
+  const fetchUnreadCount = useCallback(async () => {
+    try {
+      const res = await NotificationService.getMisNotificaciones();
+      if (res && res.success) {
+        setUnreadCount(res.no_leidas || 0);
+      }
+    } catch (e) {
+      // silencioso
+    }
+  }, []);
+
+  const fetchPopularObjects = useCallback(async () => {
+    try {
+      const res = await ObjectService.getPopularObjects(6);
+      if (res && res.success && Array.isArray(res.objects)) {
+        setPopularObjects(res.objects);
+        await OfflineService.saveCachedPopular(res.objects);
+      }
+    } catch (e) {
+      const cached = await OfflineService.getCachedPopular();
+      if (cached && cached.length > 0) {
+        setPopularObjects(cached);
+      }
+    }
+  }, []);
 
   const fetchAvailableObjects = useCallback(async () => {
     try {
@@ -42,30 +77,80 @@ export default function HomeScreen({ navigation }) {
       const res = await ObjectService.getObjects(filters);
       if (res.success && Array.isArray(res.objects)) {
         setObjects(res.objects);
+        if (selectedCat === 'all') {
+          await OfflineService.saveCachedObjects(res.objects);
+        }
+        setIsOffline(false);
       }
     } catch (err) {
-      console.warn('Error cargando catálogo:', err);
+      console.warn('Error cargando catálogo, fallback a caché local:', err);
+      const cached = await OfflineService.getCachedObjects();
+      if (cached && cached.length > 0) {
+        if (selectedCat !== 'all') {
+          setObjects(cached.filter((o) => o.categoria === selectedCat));
+        } else {
+          setObjects(cached);
+        }
+      }
+      setIsOffline(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, [selectedCat]);
 
-  // Carga inicial
+  const checkPendingSync = useCallback(async () => {
+    const pending = await OfflineService.getPendingActions();
+    setPendingSyncCount(pending.length);
+  }, []);
+
+  const handleSyncOnReconnect = useCallback(async () => {
+    const online = await OfflineService.isConnected();
+    if (online) {
+      await OfflineService.syncPendingActions();
+      await checkPendingSync();
+      fetchAvailableObjects();
+      fetchPopularObjects();
+      fetchUnreadCount();
+    }
+  }, [checkPendingSync, fetchAvailableObjects, fetchPopularObjects, fetchUnreadCount]);
+
+  // Carga inicial y suscripción a conectividad
   useEffect(() => {
     fetchAvailableObjects();
-  }, [fetchAvailableObjects]);
+    fetchPopularObjects();
+    fetchUnreadCount();
+    checkPendingSync();
+
+    const unsubNet = OfflineService.subscribeConnectivity((online) => {
+      setIsOffline(!online);
+      if (online) {
+        handleSyncOnReconnect();
+      }
+    });
+
+    return () => {
+      unsubNet && unsubNet();
+    };
+  }, [fetchAvailableObjects, fetchPopularObjects, fetchUnreadCount, checkPendingSync, handleSyncOnReconnect]);
 
   // Recarga automática garantizada con useFocusEffect al publicar o volver a Inicio
   useFocusEffect(
     useCallback(() => {
       fetchAvailableObjects();
-    }, [fetchAvailableObjects])
+      fetchPopularObjects();
+      fetchUnreadCount();
+      checkPendingSync();
+      handleSyncOnReconnect();
+    }, [fetchAvailableObjects, fetchPopularObjects, fetchUnreadCount, checkPendingSync, handleSyncOnReconnect])
   );
 
   const onRefresh = () => {
     setRefreshing(true);
     fetchAvailableObjects();
+    fetchPopularObjects();
+    fetchUnreadCount();
+    checkPendingSync();
   };
 
   return (
@@ -82,6 +167,13 @@ export default function HomeScreen({ navigation }) {
         />
       }
     >
+      {/* Banner de Modo Sin Conexión (HU-20 & HU-21) */}
+      <OfflineBanner
+        isOffline={isOffline}
+        pendingCount={pendingSyncCount}
+        onRetry={onRefresh}
+      />
+
       {/* Cabecera Limpia (Sin emojis) */}
       <View style={styles.header}>
         <View style={styles.headerTextGroup}>
@@ -95,11 +187,29 @@ export default function HomeScreen({ navigation }) {
             </Text>
           </View>
         </View>
-        <View style={styles.reputationBadge}>
-          <Ionicons name="star" size={12} color="#8A5D00" style={{ marginRight: 3 }} />
-          <Text style={styles.reputationText}>
-            {user?.reputacion ? Number(user.reputacion).toFixed(1) : '5.0'}
-          </Text>
+
+        <View style={styles.headerRightGroup}>
+          <TouchableOpacity
+            style={styles.notificationBellBtn}
+            onPress={() => setNotificationModalVisible(true)}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="notifications-outline" size={21} color={SICILY_PALETTE.azulProfundo} />
+            {unreadCount > 0 && (
+              <View style={styles.notificationBadge}>
+                <Text style={styles.notificationBadgeText}>
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          <View style={styles.reputationBadge}>
+            <Ionicons name="star" size={12} color="#8A5D00" style={{ marginRight: 3 }} />
+            <Text style={styles.reputationText}>
+              {user?.reputacion ? Number(user.reputacion).toFixed(1) : '5.0'}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -133,6 +243,71 @@ export default function HomeScreen({ navigation }) {
           })}
         </ScrollView>
       </View>
+
+      {/* Sección: Objetos Más Solicitados (HU-24) */}
+      {popularObjects.length > 0 && (
+        <View style={styles.popularSection}>
+          <View style={styles.popularHeaderRow}>
+            <View style={styles.popularTitleRow}>
+              <Ionicons name="flame" size={18} color="#D97706" style={{ marginRight: 6 }} />
+              <Text style={styles.popularSectionTitle}>Objetos Más Solicitados</Text>
+            </View>
+            <View style={styles.demandBadge}>
+              <Text style={styles.demandBadgeText}>Alta Demanda</Text>
+            </View>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.popularScrollContent}
+          >
+            {popularObjects.map((item) => {
+              const rawImages = Array.isArray(item.imagenes) && item.imagenes.length > 0
+                ? item.imagenes
+                : ['https://images.unsplash.com/photo-1581235720704-06d3acfcb36f?w=400'];
+              const firstImg = resolveImageUrl(rawImages[0]) || rawImages[0];
+
+              return (
+                <TouchableOpacity
+                  key={`pop_${item.id || item.objeto_id || item.id_objeto}`}
+                  style={styles.popularCard}
+                  onPress={() => {
+                    const targetId = item.id || item.objeto_id || item.id_objeto;
+                    if (targetId) {
+                      navigation.navigate('ItemDetailScreen', { id: targetId, item });
+                    }
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Image source={{ uri: firstImg }} style={styles.popularImage} />
+                  <View style={styles.popularRequestCountPill}>
+                    <Ionicons name="repeat" size={11} color="#FFFFFF" style={{ marginRight: 3 }} />
+                    <Text style={styles.popularRequestCountText}>
+                      {item.total_solicitudes} {item.total_solicitudes === 1 ? 'solicitud' : 'solicitudes'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.popularCardInfo}>
+                    <Text style={styles.popularCardTitle} numberOfLines={1}>
+                      {item.nombre}
+                    </Text>
+                    <Text style={styles.popularCardCategory} numberOfLines={1}>
+                      {item.categoria ? item.categoria.toUpperCase() : 'GENERAL'}
+                    </Text>
+                    <View style={styles.popularCardZoneRow}>
+                      <Ionicons name="location-outline" size={11} color={SICILY_PALETTE.textoMedio} />
+                      <Text style={styles.popularCardZone} numberOfLines={1}>
+                        {item.direccion || item.ubicacion}
+                      </Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
 
       {/* Sección del Catálogo de Artículos Disponibles */}
       <View style={styles.feedHeaderRow}>
@@ -219,7 +394,7 @@ export default function HomeScreen({ navigation }) {
                     <View style={styles.itemZoneGroup}>
                       <Ionicons name="location-outline" size={12} color={SICILY_PALETTE.textoMedio} style={{ marginRight: 3 }} />
                       <Text style={styles.itemZone} numberOfLines={1}>
-                        {item.ubicacion}
+                        {item.direccion || item.ubicacion}
                       </Text>
                     </View>
                     <View style={styles.ownerRatingBox}>
@@ -235,6 +410,22 @@ export default function HomeScreen({ navigation }) {
           })}
         </View>
       )}
+
+      {/* Modal de Centro de Notificaciones (HU-19) */}
+      <NotificationModal
+        visible={notificationModalVisible}
+        onClose={() => {
+          setNotificationModalVisible(false);
+          fetchUnreadCount();
+        }}
+        onNotificationPress={(notif) => {
+          setNotificationModalVisible(false);
+          fetchUnreadCount();
+          if (notif.tipo === 'trueque' || notif.tipo === 'prestamo' || notif.tipo === 'vencimiento') {
+            navigation.navigate('Perfil');
+          }
+        }}
+      />
     </ScrollView>
   );
 }
@@ -254,6 +445,39 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 18
+  },
+  headerRightGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10
+  },
+  notificationBellBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#EBF3FE',
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative'
+  },
+  notificationBadge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    backgroundColor: '#DC3545',
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF'
+  },
+  notificationBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800'
   },
   headerTextGroup: {
     flex: 1
@@ -480,5 +704,100 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#D48806'
+  },
+  // Sección: Objetos Más Solicitados (HU-24)
+  popularSection: {
+    marginBottom: 20
+  },
+  popularHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10
+  },
+  popularTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center'
+  },
+  popularSectionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: SICILY_PALETTE.textoOscuro
+  },
+  demandBadge: {
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#FCD34D'
+  },
+  demandBadgeText: {
+    color: '#B45309',
+    fontSize: 10,
+    fontWeight: '700'
+  },
+  popularScrollContent: {
+    gap: 12,
+    paddingVertical: 4
+  },
+  popularCard: {
+    width: 150,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    overflow: 'hidden',
+    shadowColor: SICILY_PALETTE.azulProfundo,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+    position: 'relative'
+  },
+  popularImage: {
+    width: '100%',
+    height: 100,
+    backgroundColor: SICILY_PALETTE.azulSuave
+  },
+  popularRequestCountPill: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(29, 89, 187, 0.9)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6
+  },
+  popularRequestCountText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800'
+  },
+  popularCardInfo: {
+    padding: 8
+  },
+  popularCardTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: SICILY_PALETTE.textoOscuro
+  },
+  popularCardCategory: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: SICILY_PALETTE.azulProfundo,
+    marginTop: 2
+  },
+  popularCardZoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4
+  },
+  popularCardZone: {
+    fontSize: 10,
+    color: SICILY_PALETTE.textoMedio,
+    marginLeft: 3
   }
 });

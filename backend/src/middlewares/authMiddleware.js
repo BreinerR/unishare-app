@@ -35,7 +35,9 @@ const authMiddleware = async (req, res, next) => {
 
     // Verificar en la base de datos que el usuario aún exista y esté activo
     const userResult = await db.query(
-      `SELECT id, nombre, correo, rol, estado_cuenta, ubicacion_general 
+      `SELECT id, nombre, correo, rol, estado_cuenta, ubicacion_general,
+              COALESCE(activo, true) AS activo,
+              COALESCE(es_admin, false) AS es_admin
        FROM usuarios 
        WHERE id = $1`,
       [decoded.id]
@@ -49,11 +51,12 @@ const authMiddleware = async (req, res, next) => {
     }
 
     const user = userResult.rows[0];
+    user.es_admin = Boolean(user.es_admin || user.rol === 'admin');
 
-    if (user.estado_cuenta !== 'activo') {
+    if (user.activo === false || (user.estado_cuenta && user.estado_cuenta !== 'activo')) {
       return res.status(403).json({
         success: false,
-        message: 'Tu cuenta se encuentra inactiva o suspendida. Contacta a soporte universitario.'
+        message: 'Tu cuenta se encuentra inactiva o ha sido desactivada por un administrador.'
       });
     }
 
@@ -64,5 +67,30 @@ const authMiddleware = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * Middleware para restringir acceso exclusivo a Administradores (HU-25, HU-26)
+ */
+const requireAdmin = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Acceso no autorizado. Inicia sesión como administrador.'
+    });
+  }
+
+  const esAdmin = Boolean(req.user.es_admin || req.user.rol === 'admin');
+  if (!esAdmin) {
+    return res.status(403).json({
+      success: false,
+      message: 'Acceso denegado. Se requieren permisos de administrador.'
+    });
+  }
+
+  next();
+};
+
+authMiddleware.authMiddleware = authMiddleware;
+authMiddleware.requireAdmin = requireAdmin;
 
 module.exports = authMiddleware;
